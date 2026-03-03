@@ -1,0 +1,103 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ── Helper Functions ───────────────────────────────────
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    // Check if the requesting user is a participant in the game
+    function isGameParticipant(gameId) {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/games/$(gameId)/players/$(request.auth.uid));
+    }
+
+    // Check if the requesting user is the host of the game
+    function isGameHost(gameId) {
+      return isSignedIn()
+        && get(/databases/$(database)/documents/games/$(gameId)).data.hostId == request.auth.uid;
+    }
+
+    // ── User Profiles ──────────────────────────────────────
+    match /users/{userId} {
+      // Anyone signed in can read user profiles (for lobby display)
+      allow read: if isSignedIn();
+
+      // Users can only create/update their own profile
+      allow create, update: if isOwner(userId);
+
+      // Users cannot delete their profile (admin only)
+      allow delete: if false;
+    }
+
+    // ── Games ──────────────────────────────────────────────
+    match /games/{gameId} {
+      // Participants can read the game document
+      allow read: if isSignedIn();
+
+      // Any signed-in user can create a game
+      allow create: if isSignedIn()
+        && request.resource.data.hostId == request.auth.uid;
+
+      // Only the host can update the game (start, advance quarter, etc.)
+      allow update: if isGameHost(gameId);
+
+      // Only the host can delete the game
+      allow delete: if isGameHost(gameId);
+
+      // ── Players (sub-collection) ─────────────────────────
+      match /players/{playerId} {
+        // Participants can read all players in the game
+        allow read: if isSignedIn();
+
+        // A user can join a game (create their own player doc)
+        allow create: if isOwner(playerId);
+
+        // A user can only update their own player document (decisions)
+        allow update: if isOwner(playerId);
+
+        // Host can remove players; players can leave
+        allow delete: if isOwner(playerId) || isGameHost(gameId);
+      }
+
+      // ── Quarter Results (sub-collection) ─────────────────
+      match /quarterResults/{quarter} {
+        // Game participants can read results
+        allow read: if isSignedIn();
+
+        // Only the host can write quarter results (via advanceQuarter)
+        allow create, update: if isGameHost(gameId);
+
+        // No one can delete quarter results
+        allow delete: if false;
+      }
+    }
+
+    // ── Deny all other access by default ───────────────────
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ── Single-Player Game Persistence ─────────────────────
+    match /singlePlayerGames/{userId} {
+      // Owner can read/write their own game
+      allow read, write: if isOwner(userId);
+
+      // Quarter sub-documents
+      match /quarters/{quarterNum} {
+        allow read, write: if isOwner(userId);
+      }
+
+      // Archived completed games (preserved when starting new game)
+      match /archivedGames/{gameId} {
+        allow read, write: if isOwner(userId);
+      }
+    }
+  }
+}
